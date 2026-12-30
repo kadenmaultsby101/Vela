@@ -22,7 +22,7 @@ const STEPS = [
   'Saving account…',
 ];
 
-export default function PlaidLinkButton({ onConnected, variant = 'primary' }) {
+export default function PlaidLinkButton({ onConnected, variant = 'primary', reconnectItemId = null, label: labelProp }) {
   const [linkToken, setLinkToken] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -31,6 +31,7 @@ export default function PlaidLinkButton({ onConnected, variant = 'primary' }) {
   const [elapsed, setElapsed] = useState(0);
   const [tokenAttempt, setTokenAttempt] = useState(0);
   const tokenRef = useRef(null);
+  const isUpdateMode = Boolean(reconnectItemId);
 
   // Tick a visible elapsed-seconds counter while we're waiting for a link
   // token — gives the user concrete feedback that something is happening
@@ -60,7 +61,13 @@ export default function PlaidLinkButton({ onConnected, variant = 'primary' }) {
 
         const res = await fetchWithTimeout(`${API}/api/plaid/create-link-token`, {
           method: 'POST',
-          headers: { Authorization: `Bearer ${token}` },
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(
+            isUpdateMode ? { reconnect_item_id: reconnectItemId } : {},
+          ),
         }, 30000);
         const body = await res.json();
         if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
@@ -92,6 +99,14 @@ export default function PlaidLinkButton({ onConnected, variant = 'primary' }) {
         try {
           const token = tokenRef.current;
           if (!token) throw new Error('Session expired — refresh and try again.');
+
+          // Update Mode: Plaid revalidated the existing access_token in
+          // place. No exchange needed — the next /api/sync call will
+          // succeed and clear needs_reauth automatically.
+          if (isUpdateMode) {
+            onConnected?.({ reconnected: true, plaid_item_id: reconnectItemId });
+            return;
+          }
 
           setStep(1);
           const headers = {
@@ -127,7 +142,7 @@ export default function PlaidLinkButton({ onConnected, variant = 'primary' }) {
         }
       }, 200);
     },
-    [onConnected]
+    [onConnected, isUpdateMode, reconnectItemId]
   );
 
   const { open, ready } = usePlaidLink({
@@ -143,7 +158,7 @@ export default function PlaidLinkButton({ onConnected, variant = 'primary' }) {
     ? `Connecting… (${step}/5)`
     : !linkToken && !error
       ? `Preparing… (${elapsed}s)`
-      : 'Connect a bank →';
+      : (labelProp || (isUpdateMode ? 'Reconnect →' : 'Connect a bank →'));
 
   return (
     <div className="plk-wrap">

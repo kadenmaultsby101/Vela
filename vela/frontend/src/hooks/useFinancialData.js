@@ -90,7 +90,7 @@ export function useFinancialData() {
             .order('balance_current', { ascending: false, nullsFirst: false }),
           supabase
             .from('plaid_items')
-            .select('id, institution_name, institution_id, institution_logo, institution_color')
+            .select('id, institution_name, institution_id, institution_logo, institution_color, needs_reauth, reauth_detected_at, last_sync_error, last_sync_at')
             .eq('user_id', userId),
           supabase
             .from('transactions')
