@@ -6,6 +6,7 @@ import AllocationBar from './AllocationBar';
 import SageBriefings from './SageBriefings';
 import WeeklyRecap from './WeeklyRecap';
 import SuspiciousCard from './SuspiciousCard';
+import ReauthBanner from './ReauthBanner';
 import { prettyName, isTransferOrPaydown } from './txnPretty';
 import { colorFor } from './categoryColors';
 import { groupAccounts } from './accountGroups';
@@ -83,6 +84,11 @@ export default function HomePage({ data, session, onAddTxn, onOpenAccount, onOpe
           </button>
         </div>
       </header>
+
+      <ReauthBanner
+        plaidItems={plaidItems}
+        onReconnected={() => data.refresh()}
+      />
 
       <WeeklyRecap
         enabled={hasAccounts && profile?.notify_weekly_summary !== false}

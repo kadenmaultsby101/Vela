@@ -11,6 +11,25 @@ import { CountryCode } from 'plaid';
 
 export const config = { maxDuration: 60 };
 
+// Plaid error codes that mean "the user has to re-authenticate at their
+// bank" — ITEM_LOGIN_REQUIRED is the standard OAuth-expired code (hits
+// every 90–180 days for Chase/Amex/Capital One/Robinhood). The others
+// cover credential-revoke and MFA-timeout scenarios. When any of these
+// come back we mark the plaid_items row so the UI can show a reconnect
+// banner, instead of silently returning stale data.
+const REAUTH_ERROR_CODES = new Set([
+  'ITEM_LOGIN_REQUIRED',
+  'INVALID_CREDENTIALS',
+  'INSUFFICIENT_CREDENTIALS',
+  'INVALID_MFA',
+  'ACCESS_NOT_GRANTED',
+  'PENDING_DISCONNECT',
+]);
+
+function errorCode(err) {
+  return err?.response?.data?.error_code || null;
+}
+
 // Self-heal: if an item is missing branding (logo/color) — either because it
 // was created before migration 04, or because institutionsGetById was rate-
 // limited during exchange — fetch it now and patch the row. Best-effort,
@@ -67,8 +86,11 @@ export default async function handler(req, res) {
     let newTxns = 0;
     let branded = 0;
     const pending = [];
+    const needsReauth = []; // institution names whose OAuth expired
 
     for (const item of items) {
+      let itemFatalError = null;
+      let itemSuccess = false;
       try {
         await backfillBranding(item);
         if (item.institution_logo || item.institution_color) branded += 1;
@@ -89,6 +111,9 @@ export default async function handler(req, res) {
             })),
           );
         } catch (balErr) {
+          // Re-throw auth errors so the outer catch records needs_reauth;
+          // a balance call is the fastest signal that OAuth has expired.
+          if (REAUTH_ERROR_CODES.has(errorCode(balErr))) throw balErr;
           console.warn(
             `[plaid] accountsBalanceGet failed for ${item.institution_name}, falling back to accountsGet:`,
             plaidErrorMessage(balErr),
@@ -103,7 +128,7 @@ export default async function handler(req, res) {
           const txns = await fetchAllTransactions(item.plaid_access_token, start, end);
           newTxns += await upsertTransactionsFromPlaid(supabaseAdmin, user.id, txns);
         } catch (txErr) {
-          const code = txErr?.response?.data?.error_code;
+          const code = errorCode(txErr);
           if (code === 'PRODUCT_NOT_READY' || code === 'TRANSACTIONS_LIMIT') {
             // Plaid's initial pull for this item is still warming up. Common
             // for credit cards in the first 30 min after link.
@@ -113,11 +138,41 @@ export default async function handler(req, res) {
             throw txErr;
           }
         }
+        itemSuccess = true;
       } catch (itemErr) {
+        itemFatalError = itemErr;
+        const code = errorCode(itemErr);
+        const msg = plaidErrorMessage(itemErr);
         console.warn(
-          `[plaid] sync failed for item ${item.id} (${item.institution_name})`,
-          plaidErrorMessage(itemErr)
+          `[plaid] sync failed for item ${item.id} (${item.institution_name}) code=${code}`,
+          msg,
         );
+        if (REAUTH_ERROR_CODES.has(code)) {
+          needsReauth.push({
+            plaid_item_id: item.id,
+            institution_name: item.institution_name,
+            code,
+          });
+        }
+      }
+
+      // Record outcome on the item so the UI can show re-auth banners etc.
+      const patch = { last_sync_at: new Date().toISOString() };
+      if (itemSuccess) {
+        patch.needs_reauth = false;
+        patch.reauth_detected_at = null;
+        patch.last_sync_error = null;
+      } else if (itemFatalError && REAUTH_ERROR_CODES.has(errorCode(itemFatalError))) {
+        patch.needs_reauth = true;
+        patch.reauth_detected_at = new Date().toISOString();
+        patch.last_sync_error = `${errorCode(itemFatalError)}: ${plaidErrorMessage(itemFatalError)}`;
+      } else if (itemFatalError) {
+        patch.last_sync_error = plaidErrorMessage(itemFatalError);
+      }
+      try {
+        await supabaseAdmin.from('plaid_items').update(patch).eq('id', item.id);
+      } catch (writeErr) {
+        console.warn('[plaid] failed to patch plaid_items row', writeErr?.message);
       }
     }
 
@@ -126,7 +181,8 @@ export default async function handler(req, res) {
       new_transactions: newTxns,
       items: items.length,
       branded,
-      pending, // institution names whose initial transaction pull isn't ready
+      pending,
+      needs_reauth: needsReauth,
     });
   } catch (err) {
     console.error('[plaid] sync failed', plaidErrorMessage(err));
