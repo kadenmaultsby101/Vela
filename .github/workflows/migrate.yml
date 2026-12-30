@@ -1,0 +1,32 @@
+name: Apply Supabase migrations
+
+# Runs whenever a merge to main touches vela/database/*.sql — applies
+# every new NN_*.sql file against the Supabase database automatically.
+# No-op if nothing new. Safe to re-run.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'vela/database/**.sql'
+      - 'vela/scripts/migrate.mjs'
+      - '.github/workflows/migrate.yml'
+  workflow_dispatch: # also lets Kaden trigger manually from the Actions tab
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install pg client
+        run: npm install --no-save pg@8
+
+      - name: Run migrations
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: node vela/scripts/migrate.mjs
